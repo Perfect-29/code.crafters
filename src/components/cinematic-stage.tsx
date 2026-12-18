@@ -113,7 +113,17 @@ export default function CinematicStage() {
           </header>
 
           <section className="hero-section" id="hero">
-            <div className="hero-grid" />
+            <div className="hero-atmosphere" aria-hidden="true">
+              <svg className="hero-ambient-lines" viewBox="0 0 1440 860" preserveAspectRatio="none">
+                <path className="ambient-line" d="M0 168h108l64-64h112M0 704h176l58-58h92M1440 154h-112l-56 56h-116M1440 710h-166l-52-52h-106" />
+                <path className="ambient-trace ambient-trace-a" d="M0 168h108l64-64h112M0 704h176l58-58h92" />
+                <path className="ambient-trace ambient-trace-b" d="M1440 154h-112l-56 56h-116M1440 710h-166l-52-52h-106" />
+                <circle className="ambient-point ambient-point-a" cx="172" cy="104" r="2" />
+                <circle className="ambient-point ambient-point-b" cx="234" cy="646" r="2" />
+                <circle className="ambient-point ambient-point-c" cx="1272" cy="210" r="2" />
+                <circle className="ambient-point ambient-point-d" cx="1222" cy="658" r="2" />
+              </svg>
+            </div>
             <div className="hero-content">
               <div className="hero-copy">
                 <div className="eyebrow"><span className="eyebrow-line" />CREATIVE TECHNOLOGY STUDIO</div>

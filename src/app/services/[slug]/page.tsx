@@ -5,8 +5,11 @@ import { ArrowRight, Check } from "lucide-react";
 import BrandLogo from "@/components/brand-logo";
 import ServiceIcon from "@/components/service-icon";
 import { services } from "@/lib/content";
+import { getPublicService } from "@/lib/public-content";
 
 type Props = { params: Promise<{ slug: string }> };
+
+export const instant = false;
 
 export function generateStaticParams() {
   return services.map(({ slug }) => ({ slug }));
@@ -14,7 +17,7 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const service = services.find((item) => item.slug === slug);
+  const service = await getPublicService(slug);
   if (!service) return {};
   return {
     title: service.title,
@@ -24,7 +27,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function ServicePage({ params }: Props) {
   const { slug } = await params;
-  const service = services.find((item) => item.slug === slug);
+  const service = await getPublicService(slug);
   if (!service) notFound();
 
   return (

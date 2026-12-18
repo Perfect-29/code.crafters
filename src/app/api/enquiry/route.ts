@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { NextRequest } from "next/server";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isRateLimited } from "@/lib/backend";
 
 const serviceOptions = [
   "Web Development",
@@ -31,7 +34,13 @@ function escapeHtml(value: string) {
   });
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  if (isRateLimited(request, "enquiry", 5, 10 * 60 * 1000)) {
+    return NextResponse.json(
+      { message: "Too many enquiries from this connection. Please try again later." },
+      { status: 429 },
+    );
+  }
   let input: unknown;
   try {
     input = await request.json();
@@ -68,11 +77,29 @@ export async function POST(request: Request) {
   const apiKey = process.env.RESEND_API_KEY;
   const recipient = process.env.ENQUIRY_TO_EMAIL;
   const sender = process.env.ENQUIRY_FROM_EMAIL;
-  if (!apiKey || !recipient || !sender) {
-    return NextResponse.json(
-      { message: "Enquiry email is not configured yet. Please use the listed contact channels." },
-      { status: 503 },
-    );
+  let persisted = false;
+  const supabase = createSupabaseServerClient();
+  if (supabase) {
+    const { error } = await supabase.from("enquiries").insert({
+      name,
+      email,
+      phone: phone || null,
+      company: company || null,
+      service,
+      budget,
+      description,
+      status: "new",
+      source: "website",
+      metadata: {},
+    });
+    if (error) {
+      console.error("Enquiry persistence failure:", error.code || "unknown");
+      return NextResponse.json(
+        { message: "We couldn’t save your enquiry right now. Please try again shortly." },
+        { status: 503 },
+      );
+    }
+    persisted = true;
   }
 
   const escaped = {
@@ -84,34 +111,45 @@ export async function POST(request: Request) {
     budget: escapeHtml(budget),
     description: escapeHtml(description).replace(/\r?\n/g, "<br />"),
   };
-  try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: sender,
-        to: [recipient],
-        reply_to: email,
-        subject: `New project enquiry — ${name}`,
-        html: `<h2>New project enquiry</h2><p><strong>Name:</strong> ${escaped.name}</p><p><strong>Email:</strong> ${escaped.email}</p><p><strong>Phone:</strong> ${escaped.phone}</p><p><strong>Company:</strong> ${escaped.company}</p><p><strong>Service:</strong> ${escaped.service}</p><p><strong>Budget:</strong> ${escaped.budget}</p><p><strong>Project:</strong><br />${escaped.description}</p>`,
-      }),
-      cache: "no-store",
-    });
-    if (!response.ok) {
-      console.error("Enquiry email provider returned an error", response.status);
-      return NextResponse.json(
-        { message: "We couldn’t send your enquiry right now. Please try again or email us directly." },
-        { status: 502 },
-      );
+  if (apiKey && recipient && sender) {
+    try {
+      const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: sender,
+          to: [recipient],
+          reply_to: email,
+          subject: `New project enquiry — ${name}`,
+          html: `<h2>New project enquiry</h2><p><strong>Name:</strong> ${escaped.name}</p><p><strong>Email:</strong> ${escaped.email}</p><p><strong>Phone:</strong> ${escaped.phone}</p><p><strong>Company:</strong> ${escaped.company}</p><p><strong>Service:</strong> ${escaped.service}</p><p><strong>Budget:</strong> ${escaped.budget}</p><p><strong>Project:</strong><br />${escaped.description}</p>`,
+        }),
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        console.error("Enquiry email provider returned an error", response.status);
+        if (!persisted) {
+          return NextResponse.json(
+            { message: "We couldn’t send your enquiry right now. Please try again or email us directly." },
+            { status: 502 },
+          );
+        }
+      }
+    } catch (error) {
+      console.error("Enquiry email request failed", error);
+      if (!persisted) {
+        return NextResponse.json(
+          { message: "We couldn’t send your enquiry right now. Please try again or email us directly." },
+          { status: 502 },
+        );
+      }
     }
-  } catch (error) {
-    console.error("Enquiry email request failed", error);
+  } else if (!persisted) {
     return NextResponse.json(
-      { message: "We couldn’t send your enquiry right now. Please try again or email us directly." },
-      { status: 502 },
+      { message: "Enquiry email is not configured yet. Please use the listed contact channels." },
+      { status: 503 },
     );
   }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import Image from "next/image";
 import { X } from "lucide-react";
 
@@ -34,7 +34,7 @@ export default function WelcomeIntro({ replayKey }: { replayKey: number }) {
     const timer = window.setTimeout(() => {
       document.body.style.overflow = previousOverflow.current;
       setVisible(false);
-    }, reducedMotion ? 700 : 2100);
+    }, reducedMotion ? 800 : 3600);
 
     return () => {
       window.clearTimeout(activation);
@@ -54,7 +54,17 @@ export default function WelcomeIntro({ replayKey }: { replayKey: number }) {
     <div className="welcome-intro" role="dialog" aria-modal="true" aria-label="Welcome to Code Crafters">
       <div className="intro-light-trail" />
       <div className="intro-reflection" />
+      <div className="intro-particles" aria-hidden="true">
+        <span /><span /><span /><span /><span /><span /><span /><span /><span /><span />
+      </div>
       <div className="intro-content">
+        <p className="intro-welcome" aria-label="Welcome to">
+          {"WELCOME TO".split("").map((character, index) => (
+            <span key={`${character}-${index}`} style={{ "--intro-letter": index } as CSSProperties}>
+              {character === " " ? "\u00A0" : character}
+            </span>
+          ))}
+        </p>
         <div className="intro-logo-shell">
           <Image
             className="intro-logo"
@@ -67,6 +77,7 @@ export default function WelcomeIntro({ replayKey }: { replayKey: number }) {
           />
           <span className="intro-logo-sweep" />
         </div>
+        <p className="intro-tagline">CODE <i>•</i> CREATE <i>•</i> INNOVATE</p>
       </div>
       <button className="intro-skip" type="button" onClick={skip}>
         Skip intro <X size={12} />

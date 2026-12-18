@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   ArrowRight,
@@ -30,6 +30,75 @@ type ContactDetails = {
   contactIcons: ContactConfig;
   socials: { label: string; href: string }[];
 };
+
+type ServiceCard = {
+  slug: string;
+  number: string;
+  title: string;
+  description: string;
+  detail: string;
+  items: readonly string[];
+};
+
+type ProjectCard = {
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  brief: string;
+  type: string;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseServices(payload: unknown): ServiceCard[] | null {
+  if (!isRecord(payload) || !Array.isArray(payload.services)) return null;
+  const parsed = payload.services.flatMap((item, index) => {
+    if (!isRecord(item) || typeof item.slug !== "string" || typeof item.title !== "string") return [];
+    const description = typeof item.summary === "string" ? item.summary : "";
+    if (!description) return [];
+    return [{
+      slug: item.slug,
+      number: String(index + 1).padStart(2, "0"),
+      title: item.title,
+      description,
+      detail: typeof item.description === "string" ? item.description : description,
+      items: Array.isArray(item.items) ? item.items.filter((value): value is string => typeof value === "string") : [],
+    }];
+  });
+  return parsed.length > 0 ? parsed : null;
+}
+
+function parseProjects(payload: unknown): ProjectCard[] | null {
+  if (!isRecord(payload) || !Array.isArray(payload.projects)) return null;
+  const artworkTypes = new Set(["beauty", "estate", "transit", "safety", "studio"]);
+  const parsed = payload.projects.flatMap((item) => {
+    if (!isRecord(item) || typeof item.slug !== "string" || typeof item.name !== "string") return [];
+    const description = typeof item.summary === "string" ? item.summary : item.name;
+    return [{
+      slug: item.slug,
+      name: item.name,
+      category: typeof item.category === "string" ? item.category : "Digital experience",
+      description,
+      brief: typeof item.brief === "string" ? item.brief : description,
+      type: typeof item.artwork_type === "string" && artworkTypes.has(item.artwork_type)
+        ? item.artwork_type
+        : "studio",
+    }];
+  });
+  return parsed.length > 0 ? parsed : null;
+}
+
+const initialServices: ServiceCard[] = services.map((service) => ({
+  ...service,
+  items: [...service.items],
+}));
+const initialProjects: ProjectCard[] = projects.map((project) => ({
+  ...project,
+  description: project.description,
+}));
 
 function Reveal({ children, className = "", delay = 0 }: { children: ReactNode; className?: string; delay?: number }) {
   const shouldReduceMotion = useReducedMotion();
@@ -98,6 +167,37 @@ function ProjectArtwork({ type }: { type: string }) {
 
 export default function AgencyHome({ contact }: { contact: ContactDetails }) {
   const shouldReduceMotion = useReducedMotion();
+  const [serviceCards, setServiceCards] = useState(initialServices);
+  const [projectCards, setProjectCards] = useState(initialProjects);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const loadServices = async () => {
+      try {
+        const response = await fetch("/api/services", { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error(`Services request failed (${response.status}).`);
+        const content = parseServices(await response.json());
+        if (!content) throw new Error("The services response had an invalid shape.");
+        setServiceCards(content);
+      } catch (error) {
+        if (!controller.signal.aborted) console.error("Could not load services from the backend:", error);
+      }
+    };
+    const loadProjects = async () => {
+      try {
+        const response = await fetch("/api/projects", { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error(`Projects request failed (${response.status}).`);
+        const content = parseProjects(await response.json());
+        if (!content) throw new Error("The projects response had an invalid shape.");
+        setProjectCards(content);
+      } catch (error) {
+        if (!controller.signal.aborted) console.error("Could not load projects from the backend:", error);
+      }
+    };
+    void loadServices();
+    void loadProjects();
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     if (shouldReduceMotion) return;
@@ -191,7 +291,7 @@ export default function AgencyHome({ contact }: { contact: ContactDetails }) {
               <p className="section-side-note">A considered mix of strategy, design, and technology—shaped around the thing you want to make possible.</p>
             </Reveal>
             <div className="service-grid">
-              {services.map((service, index) => (
+              {serviceCards.map((service, index) => (
                 <Reveal key={service.slug} delay={(index % 3) * 0.055} className="service-reveal">
                   <Link className="service-card" href={`/services/${service.slug}`}>
                     <div className="service-topline"><span>{service.number}</span><span className="service-icon"><ServiceIcon slug={service.slug} /></span></div>
@@ -213,7 +313,7 @@ export default function AgencyHome({ contact }: { contact: ContactDetails }) {
               <p className="section-side-note">A selection of experience concepts and explorations. Each is an opportunity to make a useful idea feel unmistakable.</p>
             </Reveal>
             <div className="project-grid">
-              {projects.map((project, index) => (
+              {projectCards.map((project, index) => (
                 <Reveal key={project.slug} delay={(index % 2) * 0.09} className={`project-reveal ${index === 0 || index === 3 ? "project-wide" : ""}`}>
                   <Link className={`project-card project-card-${project.type}`} href={`/work/${project.slug}`}>
                     <ProjectArtwork type={project.type} />
@@ -328,7 +428,7 @@ export default function AgencyHome({ contact }: { contact: ContactDetails }) {
               { label: "Projects", href: "#work" },
               { label: "Process", href: "#process" },
             ].map((item) => <a key={item.href} href={item.href}>{item.label}</a>)}</div>
-            <div className="footer-column"><span>OUR SERVICES</span>{services.slice(0, 5).map((service) => <Link key={service.slug} href={`/services/${service.slug}`}>{service.title}</Link>)}</div>
+            <div className="footer-column"><span>OUR SERVICES</span>{serviceCards.slice(0, 5).map((service) => <Link key={service.slug} href={`/services/${service.slug}`}>{service.title}</Link>)}</div>
             <div className="footer-column footer-contact"><span>GET IN TOUCH</span><a href="#contact">Start a project <ArrowUpRight size={13} /></a>{contact.email && <a href={`mailto:${contact.email}`}>{contact.email}</a>}{contact.phone && <a href={contact.phoneHref}>{contact.phone}</a>}{contact.whatsapp && <a href={contact.whatsapp} target="_blank" rel="noreferrer">WhatsApp <ArrowUpRight size={13} /></a>}{contact.socials.map((social) => <a key={social.label} href={social.href} target="_blank" rel="noreferrer">{social.label} <ArrowUpRight size={13} /></a>)}</div>
           </div>
           <div className="footer-bottom"><span>© 2026 CODE CRAFTERS. ALL RIGHTS RESERVED.</span><span>BUILT FOR WHAT&apos;S NEXT <i>✳</i></span><a href="#home">BACK TO TOP <ChevronDown size={13} /></a></div>

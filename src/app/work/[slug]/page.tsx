@@ -4,8 +4,11 @@ import { notFound } from "next/navigation";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import BrandLogo from "@/components/brand-logo";
 import { projects } from "@/lib/content";
+import { getPublicProject } from "@/lib/public-content";
 
 type Props = { params: Promise<{ slug: string }> };
+
+export const instant = false;
 
 export function generateStaticParams() {
   return projects.map(({ slug }) => ({ slug }));
@@ -13,7 +16,7 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const project = projects.find((item) => item.slug === slug);
+  const project = await getPublicProject(slug);
   if (!project) return {};
   return {
     title: project.name,
@@ -23,7 +26,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function ProjectPage({ params }: Props) {
   const { slug } = await params;
-  const project = projects.find((item) => item.slug === slug);
+  const project = await getPublicProject(slug);
   if (!project) notFound();
 
   return (

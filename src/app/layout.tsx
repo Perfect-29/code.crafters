@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import SiteBackground from "@/components/site-background";
 import NovaChat from "@/components/nova-chat";
 import "./globals.css";
 
@@ -32,7 +31,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en">
       <body>
-        <SiteBackground />
         <div className="site-content">{children}</div>
         <NovaChat />
       </body>

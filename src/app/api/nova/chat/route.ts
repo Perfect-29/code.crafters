@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { GoogleGenAI } from "@google/genai";
 import { createHash, randomBytes } from "node:crypto";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isRateLimited } from "@/lib/backend";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -20,6 +21,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export async function POST(request: NextRequest) {
+  if (isRateLimited(request, "nova-chat", 20, 10 * 60 * 1000)) {
+    return NextResponse.json(
+      { error: "Too many NOVA requests. Please wait before trying again." },
+      { status: 429 },
+    );
+  }
   const raw = await request.text();
   if (Buffer.byteLength(raw, "utf8") > MAX_REQUEST_BYTES) {
     return NextResponse.json({ error: "Request is too large." }, { status: 413 });
@@ -99,6 +106,7 @@ export async function POST(request: NextRequest) {
         status: "open",
       });
       if (createError) {
+        console.error("NOVA Supabase conversation creation failure:", createError.code || "unknown");
         return NextResponse.json(
           { error: "Unable to start a conversation right now." },
           { status: 503 },
@@ -108,11 +116,18 @@ export async function POST(request: NextRequest) {
 
     const latestUser = [...messages].reverse().find((message) => message.role === "user");
     if (latestUser) {
-      await supabase.from("chatbot_messages").insert({
+      const { error: userInsertError } = await supabase.from("chatbot_messages").insert({
         conversation_id: conversationId,
         role: "user",
         content: latestUser.content,
       });
+      if (userInsertError) {
+        console.error("NOVA Supabase persistence failure:", userInsertError.code || "unknown");
+        return NextResponse.json(
+          { error: "Unable to save this conversation right now." },
+          { status: 503 },
+        );
+      }
     }
   }
 
@@ -136,7 +151,7 @@ export async function POST(request: NextRequest) {
       try {
         const ai = new GoogleGenAI({ apiKey: geminiKey });
         const result = await ai.models.generateContentStream({
-          model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+          model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
           contents,
           config: {
             systemInstruction,
@@ -154,29 +169,52 @@ export async function POST(request: NextRequest) {
         }
 
         if (supabase && fullResponse) {
-          const { data: ownedConversation } = await supabase
+          const { data: ownedConversation, error: ownershipError } = await supabase
             .from("chatbot_conversations")
             .select("id")
             .eq("id", conversationId)
             .eq("owner_token_hash", ownerTokenHash)
             .maybeSingle();
+          if (ownershipError) {
+            console.error("NOVA Supabase ownership check failure:", ownershipError.code || "unknown");
+            controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ message: "Conversation access denied." })}\n\n`));
+            return;
+          }
           if (!ownedConversation) {
             controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ message: "Conversation access denied." })}\n\n`));
             return;
           }
-          await supabase.from("chatbot_messages").insert({
+          const { error: assistantInsertError } = await supabase.from("chatbot_messages").insert({
             conversation_id: conversationId,
             role: "assistant",
             content: fullResponse,
           });
-          await supabase
+          if (assistantInsertError) {
+            console.error("NOVA Supabase persistence failure:", assistantInsertError.code || "unknown");
+            controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ message: "Unable to save this response." })}\n\n`));
+            return;
+          }
+          const { error: updateError } = await supabase
             .from("chatbot_conversations")
             .update({ updated_at: new Date().toISOString(), status: "open" })
             .eq("id", conversationId)
             .eq("owner_token_hash", ownerTokenHash);
+          if (updateError) {
+            console.error("NOVA Supabase persistence failure:", updateError.code || "unknown");
+            controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ message: "Unable to update this conversation." })}\n\n`));
+            return;
+          }
         }
         controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ conversationId })}\n\n`));
       } catch (error) {
+        const status =
+          isRecord(error) &&
+          (typeof error.status === "number"
+            ? error.status
+            : typeof error.statusCode === "number"
+              ? error.statusCode
+              : null);
+        console.error("NOVA Gemini streaming failure:", status ? `status=${status}` : "status=unknown");
         const message = error instanceof Error ? "NOVA could not complete that response. Please try again." : "NOVA is temporarily unavailable.";
         controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ message })}\n\n`));
       } finally {

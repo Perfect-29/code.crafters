@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bot, Minus, RotateCcw, Send, Sparkles, X } from "lucide-react";
+import { Minus, RotateCcw, Send, Sparkles, X } from "lucide-react";
 
 type ChatMessage = {
   id: string;
@@ -179,7 +179,17 @@ export default function NovaChat() {
           }}
         >
           <span className="nova-launcher-glow" />
-          <Bot size={21} />
+          <span className="nova-launcher-icon" aria-hidden="true">
+            <svg viewBox="0 0 40 40" focusable="false">
+              <path className="nova-orbit" d="M20 4.5 33 12v16L20 35.5 7 28V12Z" />
+              <path className="nova-core" d="m20 10 8.2 4.75v10.5L20 30l-8.2-4.75v-10.5Z" />
+              <path d="M20 14v12M14.2 17l11.6 6M25.8 17l-11.6 6" />
+              <circle cx="20" cy="20" r="2.2" />
+              <circle cx="14.2" cy="17" r="1" />
+              <circle cx="25.8" cy="17" r="1" />
+              <circle cx="20" cy="14" r="1" />
+            </svg>
+          </span>
           <span>NOVA</span>
         </button>
       )}
