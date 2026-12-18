@@ -1,49 +1,57 @@
-import { NextResponse } from "next/server";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
+import { isRateLimited, readLimitedRequestBody } from "@/lib/backend";
+import {
+  isEmailConfigured,
+  isWhatsAppConfigured,
+} from "@/lib/enquiry-notifications";
+import { processEnquiryNotifications } from "@/lib/enquiry-notification-worker";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isRateLimited } from "@/lib/backend";
 
-const serviceOptions = [
-  "Web Development",
-  "App Development",
-  "AI & ML Solutions",
-  "UI/UX Design",
-  "3D & Creative Design",
-  "Automation Solutions",
-  "Digital Marketing",
-  "Software Development",
-  "Custom Digital Solutions",
-];
 const budgetOptions = ["Under $5,000", "$5,000–$15,000", "$15,000–$50,000", "$50,000+", "Not sure yet"];
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function escapeHtml(value: string) {
-  return value.replace(/[&<>"']/g, (character) => {
-    const entities: Record<string, string> = {
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    };
-    return entities[character];
-  });
+function field(value: unknown) {
+  return typeof value === "string"
+    ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim()
+    : "";
+}
+
+function savedResponse(enquiry: { id: string; created_at: string }, duplicate = false) {
+  return NextResponse.json({
+    saved: true,
+    duplicate,
+    enquiry: { id: enquiry.id, createdAt: enquiry.created_at },
+    message: "Your enquiry has been received.",
+  }, { status: duplicate ? 200 : 201 });
 }
 
 export async function POST(request: NextRequest) {
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > 16_000) {
+    return NextResponse.json({ message: "Your enquiry is too large to submit." }, { status: 413 });
+  }
   if (isRateLimited(request, "enquiry", 5, 10 * 60 * 1000)) {
     return NextResponse.json(
       { message: "Too many enquiries from this connection. Please try again later." },
       { status: 429 },
     );
   }
+
+  const bodyResult = await readLimitedRequestBody(request, 16_000);
+  if (bodyResult.kind === "too_large") {
+    return NextResponse.json({ message: "Your enquiry is too large to submit." }, { status: 413 });
+  }
+  if (bodyResult.kind === "invalid") {
+    return NextResponse.json({ message: "Please submit a valid enquiry." }, { status: 400 });
+  }
   let input: unknown;
   try {
-    input = await request.json();
+    input = JSON.parse(bodyResult.body);
   } catch {
     return NextResponse.json({ message: "Please submit a valid enquiry." }, { status: 400 });
   }
@@ -51,36 +59,49 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ message: "Please submit a valid enquiry." }, { status: 400 });
   }
 
-  const name = typeof input.name === "string" ? input.name.trim() : "";
-  const email = typeof input.email === "string" ? input.email.trim() : "";
-  const phone = typeof input.phone === "string" ? input.phone.trim() : "";
-  const company = typeof input.company === "string" ? input.company.trim() : "";
-  const service = typeof input.service === "string" ? input.service : "";
-  const budget = typeof input.budget === "string" ? input.budget : "";
-  const description = typeof input.description === "string" ? input.description.trim() : "";
+  if (field(input.website)) {
+    return NextResponse.json({ message: "This enquiry could not be accepted." }, { status: 400 });
+  }
+
+  const submissionKey = request.headers.get("idempotency-key")?.trim() ?? "";
+  const name = field(input.name);
+  const email = field(input.email);
+  const phone = field(input.phone);
+  const company = field(input.company);
+  const service = field(input.service);
+  const budget = field(input.budget);
+  const description = field(input.description);
 
   if (
+    !uuidPattern.test(submissionKey) ||
     name.length < 1 || name.length > 100 ||
     !emailPattern.test(email) || email.length > 254 ||
     phone.length > 32 ||
     company.length > 120 ||
-    !serviceOptions.includes(service) ||
+    service.length < 1 || service.length > 120 ||
     !budgetOptions.includes(budget) ||
-    description.length < 20 || description.length > 4000
+    description.length < 1 || description.length > 4000
   ) {
     return NextResponse.json(
-      { message: "Check the required fields and make sure your project description is at least 20 characters." },
+      { message: "Check the required fields and make sure your project description is not empty." },
       { status: 400 },
     );
   }
 
-  const apiKey = process.env.RESEND_API_KEY;
-  const recipient = process.env.ENQUIRY_TO_EMAIL;
-  const sender = process.env.ENQUIRY_FROM_EMAIL;
-  let persisted = false;
   const supabase = createSupabaseServerClient();
-  if (supabase) {
-    const { error } = await supabase.from("enquiries").insert({
+  if (!supabase) {
+    return NextResponse.json(
+      { message: "Enquiry storage is not configured. Please use the listed contact channels." },
+      { status: 503 },
+    );
+  }
+
+  const whatsappConfigured = isWhatsAppConfigured();
+  const emailConfigured = isEmailConfigured();
+  const { data, error } = await supabase
+    .from("enquiries")
+    .insert({
+      submission_key: submissionKey,
       name,
       email,
       phone: phone || null,
@@ -91,67 +112,39 @@ export async function POST(request: NextRequest) {
       status: "new",
       source: "website",
       metadata: {},
-    });
-    if (error) {
-      console.error("Enquiry persistence failure:", error.code || "unknown");
-      return NextResponse.json(
-        { message: "We couldn’t save your enquiry right now. Please try again shortly." },
-        { status: 503 },
-      );
-    }
-    persisted = true;
-  }
+      whatsapp_status: whatsappConfigured ? "pending" : "not_configured",
+      whatsapp_next_attempt_at: whatsappConfigured ? new Date().toISOString() : null,
+      email_status: whatsappConfigured ? "not_needed" : emailConfigured ? "pending" : "not_configured",
+      email_next_attempt_at: !whatsappConfigured && emailConfigured ? new Date().toISOString() : null,
+    })
+    .select("id,created_at")
+    .single();
 
-  const escaped = {
-    name: escapeHtml(name),
-    email: escapeHtml(email),
-    phone: escapeHtml(phone || "Not provided"),
-    company: escapeHtml(company || "Not provided"),
-    service: escapeHtml(service),
-    budget: escapeHtml(budget),
-    description: escapeHtml(description).replace(/\r?\n/g, "<br />"),
-  };
-  if (apiKey && recipient && sender) {
-    try {
-      const response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: sender,
-          to: [recipient],
-          reply_to: email,
-          subject: `New project enquiry — ${name}`,
-          html: `<h2>New project enquiry</h2><p><strong>Name:</strong> ${escaped.name}</p><p><strong>Email:</strong> ${escaped.email}</p><p><strong>Phone:</strong> ${escaped.phone}</p><p><strong>Company:</strong> ${escaped.company}</p><p><strong>Service:</strong> ${escaped.service}</p><p><strong>Budget:</strong> ${escaped.budget}</p><p><strong>Project:</strong><br />${escaped.description}</p>`,
-        }),
-        cache: "no-store",
-      });
-      if (!response.ok) {
-        console.error("Enquiry email provider returned an error", response.status);
-        if (!persisted) {
-          return NextResponse.json(
-            { message: "We couldn’t send your enquiry right now. Please try again or email us directly." },
-            { status: 502 },
-          );
-        }
-      }
-    } catch (error) {
-      console.error("Enquiry email request failed", error);
-      if (!persisted) {
-        return NextResponse.json(
-          { message: "We couldn’t send your enquiry right now. Please try again or email us directly." },
-          { status: 502 },
-        );
-      }
+  if (error) {
+    if (error.code === "23505") {
+      const { data: existing, error: lookupError } = await supabase
+        .from("enquiries")
+        .select("id,created_at")
+        .eq("submission_key", submissionKey)
+        .maybeSingle();
+      if (!lookupError && existing) return savedResponse(existing, true);
+      if (lookupError) console.error("Duplicate enquiry lookup failure:", lookupError.code || "unknown");
+    } else {
+      console.error("Enquiry persistence failure:", error.code || "unknown");
     }
-  } else if (!persisted) {
     return NextResponse.json(
-      { message: "Enquiry email is not configured yet. Please use the listed contact channels." },
+      { message: "We couldn’t save your enquiry right now. Please try again shortly." },
       { status: 503 },
     );
   }
 
-  return NextResponse.json({ message: "Enquiry sent." }, { status: 200 });
+  after(async () => {
+    try {
+      await processEnquiryNotifications(supabase, data.id);
+    } catch (notificationError) {
+      console.error("Enquiry notification processing failed:", notificationError);
+    }
+  });
+
+  return savedResponse(data);
 }

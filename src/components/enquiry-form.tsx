@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { ArrowUpRight, LoaderCircle } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
+import { ArrowUpRight, Check, LoaderCircle } from "lucide-react";
 
 const serviceOptions = [
   "Web Development",
@@ -13,6 +13,7 @@ const serviceOptions = [
   "Digital Marketing",
   "Software Development",
   "Custom Digital Solutions",
+  "Other / Not listed",
 ];
 
 const budgets = ["Under $5,000", "$5,000–$15,000", "$15,000–$50,000", "$50,000+", "Not sure yet"];
@@ -20,6 +21,7 @@ const budgets = ["Under $5,000", "$5,000–$15,000", "$15,000–$50,000", "$50,0
 export default function EnquiryForm() {
   const [status, setStatus] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const submissionKey = useRef<string | null>(null);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -28,19 +30,33 @@ export default function EnquiryForm() {
     const form = event.currentTarget;
     const formData = new FormData(form);
     const payload = Object.fromEntries(formData.entries());
+    submissionKey.current ??= crypto.randomUUID();
 
     try {
       const response = await fetch("/api/enquiry", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": submissionKey.current,
+        },
         body: JSON.stringify(payload),
       });
-      const result = (await response.json()) as { message?: string };
-      if (!response.ok) {
-        throw new Error(result.message ?? "We couldn’t send your enquiry. Please try again.");
+      const result: unknown = await response.json();
+      if (
+        !response.ok ||
+        typeof result !== "object" ||
+        result === null ||
+        !("saved" in result) ||
+        result.saved !== true
+      ) {
+        const message = typeof result === "object" && result !== null && "message" in result && typeof result.message === "string"
+          ? result.message
+          : "We couldn’t save your enquiry. Please try again.";
+        throw new Error(message);
       }
       form.reset();
-      setStatus({ kind: "success", message: "Thanks for reaching out. Your enquiry is on its way." });
+      submissionKey.current = null;
+      setStatus({ kind: "success", message: "Your enquiry has been received!" });
     } catch (error) {
       setStatus({
         kind: "error",
@@ -51,8 +67,27 @@ export default function EnquiryForm() {
     }
   }
 
+  if (status?.kind === "success") {
+    return (
+      <div className="enquiry-success" role="status" aria-live="polite">
+        <span className="enquiry-success-icon"><Check size={18} /></span>
+        <div>
+          <h3>Your enquiry has been received!</h3>
+          <p>Our team will review your project details and get back to you soon.</p>
+        </div>
+        <button type="button" className="enquiry-again" onClick={() => setStatus(null)}>
+          Send another enquiry
+        </button>
+      </div>
+    );
+  }
+
   return (
     <form className="enquiry-form" onSubmit={handleSubmit}>
+      <label className="form-honeypot" aria-hidden="true">
+        Website
+        <input name="website" tabIndex={-1} autoComplete="off" />
+      </label>
       <div className="form-grid">
         <label className="field">
           <span>Full name <b aria-hidden="true">*</b></span>
@@ -86,7 +121,7 @@ export default function EnquiryForm() {
         </label>
         <label className="field field-wide">
           <span>Tell us about your project <b aria-hidden="true">*</b></span>
-          <textarea name="description" placeholder="What are you looking to create?" rows={4} required minLength={20} maxLength={4000} />
+          <textarea name="description" placeholder="What are you looking to create?" rows={4} required maxLength={4000} />
         </label>
       </div>
       <div className="form-submit-row">

@@ -19,7 +19,7 @@ create table if not exists public.enquiries (
   constraint enquiries_email_check check (char_length(email) between 3 and 254),
   constraint enquiries_phone_check check (phone is null or char_length(phone) <= 32),
   constraint enquiries_company_check check (company is null or char_length(company) <= 120),
-  constraint enquiries_description_check check (char_length(description) between 20 and 4000),
+  constraint enquiries_description_check check (char_length(description) between 1 and 4000),
   constraint enquiries_status_check check (status in ('new', 'contacted', 'qualified', 'closed', 'spam'))
 );
 
